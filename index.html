@@ -1,0 +1,2222 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<!--
+  ══════════════════════════════════════════════════════════════════════
+  倒计时单页（单文件 · 零依赖 · 纯静态）
+
+  ▸ 部署方式
+    1) Cloudflare Pages：直接上传本文件即可，无需任何构建。
+    2) Cloudflare Worker：把本文件内容作为字符串返回即可，例如
+         export default {
+           async fetch() {
+             return new Response(HTML, { headers: { 'content-type': 'text/html;charset=utf-8' } });
+           }
+         };
+       可选优化（推荐）：Worker 可在服务端预取必应壁纸信息，并把
+         <script>window.__BING_DATA__ = { url, copyright, copyrightLink };</script>
+        注入到 </body> 之前；页面检测到 window.__BING_DATA__ 时会跳过客户端的
+        跨域请求，直接使用注入数据（完全绕开浏览器 CORS 限制）。
+
+  ▸ 页面内设置弹窗（右上角 ⚙ 按钮，主要配置方式）
+     倒计时标题 / 目标截止日期（可带时间）/ 文字颜色 / 整体对齐（左·中·右）
+     / 格言自动切换间隔 / 壁纸（上传图片或视频）
+     - 保存后立即生效，并持久化到 localStorage，下次访问自动沿用
+     - 壁纸文件保存在本机 IndexedDB（不上传服务器），未上传时使用必应每日壁纸
+     - “恢复默认”一键回到初始配置（壁纸需在壁纸区单独点“恢复必应壁纸”）
+     - Esc 键或点击遮罩可关闭弹窗
+
+  ▸ 右上角天气（今明两天）
+     - 打开页面自动尝试定位；定位失败/被拒绝/在中国大陆之外 → 默认「广西桂林 · 灵川」
+     - 数据来自 Open-Meteo（免费、无需 Key、支持 CORS），缓存 30 分钟
+     - 点击天气卡片查看详情（实况 + 今明两天 + 日出日落），可手动“重新定位”
+
+  ▸ 底部格言
+     - 首屏自动加载一句；可点“换一句”手动切换，也可在设置中开启定时自动切换
+     - 自动切换在页面切到后台时暂停；手动切换会重新计时
+     - 带重复检测（同一句不会连续出现两次）
+
+  ▸ URL 参数（可选预填，非必须；优先级高于已保存的设置）
+     ?title=自定义倒计时标题   ?date=2027-06-07（可带时间 09:00）
+     ?color=%23ffffff         ?align=left/center/right
+     （#ffffff 直接写在 URL 里会被浏览器当作锚点，页面已兼容该写法）
+
+  ▸ 设计要点
+     - 全局字体：思源黑体（Noto Sans SC / Source Han Sans，Google Fonts CDN，
+       加载失败自动切换国内镜像 fonts.loli.net）
+     - 背景：必应每日壁纸；PC 用 1920x1080 横版，手机自动换 1080x1920 竖版；
+       也可在设置中上传本地图片/视频作为壁纸（视频用 <video> 层铺满裁切）
+     - 性能：全程不使用 backdrop-filter 毛玻璃、不使用模糊特效，
+       仅保留纯色半透明遮罩与轻量透明度过渡
+     - 一言（格言）：底部斜体，首屏自动加载一句，之后点“换一句”手动切换
+     - 动效：数字变化时跳动、弹窗开合、齿轮旋转，均为轻量
+       transform / opacity 动画（无毛玻璃、无模糊），并适配系统“减少动态效果”
+     - 版权：必应壁纸版权署名固定渲染在右下角并完整显示（自动换行、不截断）
+  ══════════════════════════════════════════════════════════════════════
+-->
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<meta name="description" content="简约倒计时 · 必应每日壁纸 · 每日一言" />
+<meta name="theme-color" content="#101728" />
+<title>倒计时</title>
+
+<!-- 必应壁纸图床预连接，加速图片加载 -->
+<link rel="preconnect" href="https://www.bing.com" />
+<!-- 天气与定位接口预连接（Open-Meteo 天气 / BigDataCloud 逆地理编码） -->
+<link rel="preconnect" href="https://api.open-meteo.com" />
+<link rel="preconnect" href="https://api.bigdatacloud.net" />
+
+<!-- 站点图标：内联 SVG，无外部依赖 -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20100%20100'%3E%3Ctext%20y='0.9em'%20font-size='90'%3E%E2%8F%B3%3C/text%3E%3C/svg%3E" />
+
+<!-- ══ 模块 1：全局字体（思源黑体，CDN 引入，带国内镜像兜底） ══ -->
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700;900&display=swap"
+      onerror="this.onerror=null;this.href='https://fonts.loli.net/css2?family=Noto+Sans+SC:wght@300;400;500;700;900&display=swap';" />
+
+<style>
+/* ═══════════════════════ 模块 2：全局基础样式与布局 ═══════════════════════ */
+:root {
+  --c: #ffffff;                 /* 倒计时数字颜色，由设置弹窗 / ?color= 覆盖 */
+  --text-dim: rgba(255, 255, 255, 0.55);
+  --card-bg: rgba(0, 0, 0, 0.38);   /* 纯色半透明卡片 —— 刻意不用 backdrop-filter，降低开销 */
+  /* 元素缩放系数（1 = 100%，由设置弹窗里的滑杆写入，见 applyScales） */
+  --s-title: 1;                 /* 标题 */
+  --s-days: 1;                  /* 大天数 */
+  --s-hms: 1;                   /* 时:分:秒 */
+  --s-quote: 1;                 /* 格言 */
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+html, body { height: 100%; }
+
+body {
+  /* 思源黑体优先，本地常见黑体兜底 */
+  font-family: 'Noto Sans SC', 'Source Han Sans SC', 'Source Han Sans CN',
+               'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  color: #ffffff;
+  /* 未加载壁纸时的深色渐变底色，避免白屏闪烁 */
+  background: linear-gradient(160deg, #101728 0%, #1b2337 55%, #0d1220 100%);
+  min-height: 100vh;
+  min-height: 100dvh;               /* 移动端浏览器地址栏收起/展开自适应 */
+  display: flex;
+  flex-direction: column;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ── 背景层：必应每日壁纸（纯 CSS 背景，无模糊滤镜） ── */
+.bg-layer {
+  position: fixed;
+  top: 0; left: 0; width: 100%; height: 100%;  /* 老浏览器回退定位 */
+  inset: 0;
+  z-index: -2;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  opacity: 0;
+  transition: opacity 0.9s ease;   /* 图片加载完成后淡入，开销极低 */
+}
+.bg-layer.bg-loaded { opacity: 1; }
+
+/* ── 视频壁纸层：仅在用户上传视频壁纸时启用（与图片壁纸互斥） ── */
+.bg-video {
+  position: fixed;
+  top: 0; left: 0; width: 100%; height: 100%;  /* 老浏览器回退定位 */
+  inset: 0;
+  z-index: -2;
+  object-fit: cover;                /* 铺满并居中裁切，等效 background-size: cover */
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.6s ease;
+}
+.bg-video.bg-loaded { opacity: 1; }
+
+/* ── 遮罩层：纯渐变压暗保证文字可读，替代毛玻璃效果 ── */
+.bg-overlay {
+  position: fixed;
+  top: 0; left: 0; width: 100%; height: 100%;  /* 老浏览器回退定位 */
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(180deg,
+              rgba(0, 0, 0, 0.42) 0%,
+              rgba(0, 0, 0, 0.12) 45%,
+              rgba(0, 0, 0, 0.50) 100%);
+}
+
+/* ── 主内容区：垂直居中，随设置整体左右对齐 ── */
+.wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 88px 24px 40px;
+}
+
+.title {
+  font-size: calc(clamp(20px, 3.6vw, 30px) * var(--s-title));
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.95);
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+  margin-bottom: 10px;
+}
+
+/* ── 倒计时：大天数 + 时:分:秒 三卡片 ── */
+.days-block {
+  display: inline-flex;
+  align-items: baseline;
+  line-height: 1.05;
+}
+.days-num {
+  display: inline-block;                 /* 使 transform 动画生效 */
+  will-change: transform;                /* 仅对跳动数字启用 GPU 合成 */
+  font-size: calc(clamp(92px, 21vw, 196px) * var(--s-days));
+  font-weight: 700;
+  color: var(--c);
+  font-variant-numeric: tabular-nums;   /* 等宽数字，避免跳秒抖动 */
+  text-shadow: 0 4px 28px rgba(0, 0, 0, 0.4);
+}
+.days-unit {
+  margin-left: 10px;
+  font-size: calc(clamp(22px, 4.6vw, 40px) * var(--s-days));
+  font-weight: 400;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+}
+
+/* ── 数字跳动动画：数值变化时触发（仅 transform / opacity，开销极低，无模糊） ── */
+@keyframes numBump {
+  0%   { transform: translateY(38%); opacity: 0.15; }
+  55%  { transform: translateY(-10%); opacity: 1; }
+  100% { transform: translateY(0);    opacity: 1; }
+}
+@keyframes daysPop {
+  0%   { transform: scale(0.9); opacity: 0.3; }
+  60%  { transform: scale(1.05); opacity: 1; }
+  100% { transform: scale(1);    opacity: 1; }
+}
+.num-bump { animation: numBump 0.38s cubic-bezier(0.22, 0.9, 0.32, 1.2); }
+.num-pop  { animation: daysPop 0.45s cubic-bezier(0.22, 0.9, 0.32, 1.15); }
+.hms {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 22px;
+}
+.cell {
+  min-width: calc(84px * var(--s-hms));
+  padding: calc(10px * var(--s-hms)) calc(18px * var(--s-hms));
+  border-radius: 16px;
+  background: var(--card-bg);           /* 纯色半透明，无毛玻璃 */
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  text-align: center;
+}
+.num {
+  display: inline-block;                 /* 使 transform 动画生效 */
+  will-change: transform;
+  font-size: calc(clamp(30px, 6vw, 46px) * var(--s-hms));
+  font-weight: 700;
+  color: var(--c);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+.label {
+  margin-top: 4px;
+  font-size: calc(12px * var(--s-hms));
+  letter-spacing: 0.12em;
+  color: var(--text-dim);
+}
+.colon {
+  font-size: calc(clamp(22px, 4.4vw, 34px) * var(--s-hms));
+  font-weight: 300;
+  color: rgba(255, 255, 255, 0.45);
+  padding-bottom: 14px;                 /* 与卡片内 label 视觉对齐 */
+}
+.target-date {
+  margin-top: 16px;
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+}
+.past-tip {
+  margin-top: 18px;
+  font-size: 18px;
+  letter-spacing: 0.1em;
+  color: rgba(255, 255, 255, 0.9);
+}
+[hidden] { display: none !important; }
+
+/* ── 对齐模式：left / center / right ── */
+body.align-left .wrap   { align-items: flex-start; text-align: left;  padding-left:  clamp(24px, 9vw, 150px); }
+body.align-right .wrap  { align-items: flex-end;   text-align: right; padding-right: clamp(24px, 9vw, 150px); }
+
+/* ═══════════════════════ 模块 3：底部一言 ═══════════════════════ */
+.footer {
+  padding: 8px 24px 64px;               /* 底部留白，避开右下角版权条（版权可换行，故留白加大） */
+}
+.quote {
+  max-width: 720px;
+  margin: 0 auto;
+  text-align: center;
+}
+.quote-text {
+  font-style: italic;                   /* 一言固定斜体 */
+  font-size: calc(clamp(14px, 2.1vw, 17px) * var(--s-quote));
+  line-height: 1.75;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.35);
+  transition: opacity 0.45s ease;
+}
+.quote-from {
+  margin-top: 6px;
+  font-size: 0.85em;
+  color: var(--text-dim);
+  transition: opacity 0.45s ease;
+}
+/* 切换句子时的轻量淡出（仅透明度动画） */
+.quote.fade-out .quote-text,
+.quote.fade-out .quote-from { opacity: 0; }
+
+/* 手动切换格言按钮：随对齐设置自动左/中/右排列 */
+.quote-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 12px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.32);      /* 纯色底，无毛玻璃 */
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.75);
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease, transform 0.15s ease;
+}
+.quote-btn:hover { background: rgba(0, 0, 0, 0.5); color: #ffffff; }
+.quote-btn:active { transform: scale(0.94); }
+.quote-btn svg {
+  width: 13px;
+  height: 13px;
+  fill: currentColor;
+  transition: transform 0.5s ease;
+}
+/* 请求中：禁用连点 + 图标旋转 */
+.quote-btn[disabled] { opacity: 0.55; cursor: default; }
+.quote-btn.loading svg { animation: quoteSpin 0.8s linear infinite; }
+@keyframes quoteSpin { to { transform: rotate(360deg); } }
+
+body.align-left .quote   { margin-left: 0;   text-align: left;  }
+body.align-right .quote  { margin-right: 0;  margin-left: auto; text-align: right; }
+
+/* ═══════════════════════ 模块 4：必应版权署名（固定右下角） ═══════════════════════ */
+.copyright {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  z-index: 10;
+  max-width: min(88vw, 560px);
+  font-size: 12px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.72);
+  background: rgba(0, 0, 0, 0.38);      /* 纯色底，无毛玻璃 */
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 12px;
+  padding: 6px 12px;
+  /* 版权信息完整显示：允许换行，不做省略号截断 */
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  text-align: right;
+}
+.copyright a {
+  color: inherit;
+  text-decoration: none;
+}
+.copyright a:hover { color: #ffffff; }
+
+/* ═══════════════════════ 模块 5：右上角工具条（天气 + 设置按钮） ═══════════════════════ */
+.topbar {
+  position: fixed;
+  top: 14px;
+  right: 14px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ── 今明两天天气卡片（点击查看详情） ── */
+.weather-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 42px;
+  max-width: 64vw;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.38);      /* 纯色半透明，无毛玻璃 */
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+  transition: background 0.2s ease, transform 0.15s ease;
+}
+.weather-chip:hover { background: rgba(0, 0, 0, 0.58); }
+.weather-chip:active { transform: scale(0.96); }
+.weather-chip.loading { opacity: 0.7; }
+.weather-chip .w-icon { font-size: 16px; line-height: 1; }
+.weather-chip .w-num { font-variant-numeric: tabular-nums; }
+.weather-chip .w-dim { opacity: 0.55; }
+
+.settings-btn {
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.38);      /* 纯色半透明，无毛玻璃 */
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  cursor: pointer;
+  transition: background 0.2s ease, transform 0.18s ease;
+}
+.settings-btn:hover { background: rgba(0, 0, 0, 0.58); }
+.settings-btn:active { transform: scale(0.88); }   /* 按下回弹 */
+.settings-btn svg {
+  width: 20px;
+  height: 20px;
+  fill: rgba(255, 255, 255, 0.88);
+  transition: transform 0.35s cubic-bezier(0.3, 0.9, 0.3, 1.4);
+}
+/* 弹窗打开时齿轮旋转 60°，关闭时转回 */
+.settings-btn.rotated svg { transform: rotate(60deg); }
+
+/* 弹窗遮罩与面板（纯色，无 blur）；开/关动画仅用 opacity + transform */
+.dialog-overlay {
+  position: fixed;
+  top: 0; left: 0; width: 100%; height: 100%;  /* 老浏览器回退定位 */
+  inset: 0;
+  z-index: 40;
+  background: rgba(8, 10, 18, 0.62);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  opacity: 0;                           /* 打开时淡入 */
+  transition: opacity 0.24s ease;
+}
+.dialog-overlay.open { opacity: 1; }
+.dialog-overlay.closing { opacity: 0; }
+.dialog {
+  width: 100%;
+  max-width: 400px;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  background: #182033;                  /* 纯色面板 */
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  padding: 22px 20px 18px;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.5);
+  color: #ffffff;
+  opacity: 0;                           /* 打开时上浮放大出现 */
+  transform: translateY(16px) scale(0.95);
+  transition: transform 0.3s cubic-bezier(0.2, 0.85, 0.3, 1.12), opacity 0.24s ease;
+}
+.dialog-overlay.open .dialog { opacity: 1; transform: translateY(0) scale(1); }
+.dialog-overlay.closing .dialog { opacity: 0; transform: translateY(10px) scale(0.97); }
+.dialog-title {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  margin-bottom: 16px;
+}
+.field { display: block; margin-bottom: 14px; }
+.field-label {
+  display: block;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+  margin-bottom: 6px;
+}
+.field-row { display: flex; gap: 8px; }
+.field-row input { flex: 1; }
+.dialog input[type="text"] {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+  padding: 9px 12px;
+  color: #ffffff;
+  font: inherit;
+  font-size: 14px;
+}
+.dialog input:focus { outline: none; border-color: rgba(255, 255, 255, 0.45); }
+.field-error {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #ff8a8a;
+}
+/* ── 颜色色板（替代原生 color picker：CEF / 壁纸引擎内嵌浏览器里原生弹窗不可靠） ── */
+.swatch-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.swatch-row input { flex: 1 1 110px; min-width: 0; }
+.swatches { display: flex; gap: 6px; flex-wrap: wrap; }
+.swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  cursor: pointer;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.26);
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+.swatch:hover { transform: scale(1.12); }
+.swatch.active { border-color: #ffffff; }
+
+/* ── 选项按钮组（替代原生 select 下拉，避免 CEF 原生弹窗崩溃） ── */
+.chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.82);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.chip:hover { background: rgba(255, 255, 255, 0.16); }
+.chip.active {
+  background: rgba(255, 255, 255, 0.24);
+  border-color: rgba(255, 255, 255, 0.55);
+  color: #ffffff;
+}
+
+/* ── 元素缩放滑杆（纯内联控件，不产生原生弹窗，CEF 里也安全） ── */
+.scale-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 7px;
+}
+.scale-name {
+  flex: 0 0 44px;
+  font-size: 12px;
+  color: var(--text-dim);
+  letter-spacing: 0.04em;
+}
+.scale-val {
+  flex: 0 0 44px;
+  text-align: right;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.85);
+  font-variant-numeric: tabular-nums;
+}
+.scale-range {
+  flex: 1;
+  min-width: 0;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  outline: none;
+  cursor: pointer;
+}
+.scale-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #4c7dff;
+  border: 2px solid #ffffff;
+}
+.scale-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #4c7dff;
+  border: 2px solid #ffffff;
+}
+
+/* ── 兼容模式（壁纸引擎等 CEF 无窗渲染环境）：
+      关闭弹窗缩放/淡入等大幅合成动画，只保留纯色显隐，降低崩溃概率 ── */
+.we-compat .dialog-overlay,
+.we-compat .dialog,
+.we-compat .settings-btn,
+.we-compat .settings-btn svg,
+.we-compat .weather-chip,
+.we-compat .quote-btn,
+.we-compat .seg span,
+.we-compat .chip,
+.we-compat .swatch,
+.we-compat .bg-layer,
+.we-compat .bg-video { transition: none !important; }
+.we-compat .dialog { transform: none !important; }
+.we-compat .settings-btn:active,
+.we-compat .quote-btn:active,
+.we-compat .weather-chip:active { transform: none !important; }
+
+/* ── 运行出错提示条：内嵌浏览器里出错时显示提示，而不是整页白屏 ── */
+.fatal-tip {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 60;
+  max-width: min(92vw, 560px);
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: rgba(140, 30, 30, 0.94);
+  border: 1px solid rgba(255, 120, 120, 0.5);
+  color: #ffe9e9;
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+.we-compat .fatal-tip { transform: translateX(-50%) !important; }
+
+/* 说明文字（表单内的灰色小字） */.field-note {
+  margin-top: 6px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: rgba(255, 255, 255, 0.42);
+}
+/* 壁纸上传：文件选择框隐藏，用 .btn 样式的 label 触发 */
+.wallpaper-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wallpaper-row input[type="file"] { display: none; }
+.wallpaper-row .btn { display: inline-flex; align-items: center; }
+.wallpaper-status {
+  margin-top: 8px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.72);
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+/* 对齐分段选择器 */
+.seg { display: flex; gap: 8px; }
+.seg label { flex: 1; }
+.seg input { position: absolute; opacity: 0; pointer-events: none; }
+.seg span {
+  display: block;
+  text-align: center;
+  padding: 8px 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.18s ease;
+}
+.seg input:checked + span {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.5);
+  transform: translateY(-1px);          /* 选中轻微上浮 */
+}
+.seg input:focus-visible + span { outline: 2px solid rgba(255, 255, 255, 0.5); }
+
+.dialog-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+}
+.spacer { flex: 1; }
+.btn {
+  padding: 9px 16px;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 14px;
+  color: #ffffff;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  transition: background 0.15s ease;
+}
+.btn:hover { background: rgba(255, 255, 255, 0.16); }
+.btn.primary { background: #4c7dff; border-color: #4c7dff; }
+.btn.primary:hover { background: #6390ff; }
+
+/* ═══════════════════════ 模块 6：天气详情弹窗 ═══════════════════════ */
+.wx-loc {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text-dim);
+  margin-bottom: 12px;
+  overflow-wrap: break-word;
+}
+.wx-now {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  margin-bottom: 12px;
+}
+.wx-now-icon { font-size: 34px; line-height: 1; }
+.wx-now-temp { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.wx-now-desc { font-size: 13px; color: var(--text-dim); margin-top: 2px; }
+.wx-days { display: flex; gap: 10px; }
+.wx-day {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 8px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  text-align: center;
+}
+.wx-day-name { font-size: 12px; letter-spacing: 0.08em; color: var(--text-dim); }
+.wx-day-icon { font-size: 26px; line-height: 1; margin: 6px 0 4px; }
+.wx-day-desc { font-size: 12px; color: rgba(255, 255, 255, 0.88); overflow-wrap: break-word; }
+.wx-day-temp { font-size: 14px; font-variant-numeric: tabular-nums; margin-top: 5px; }
+.wx-day-sub { font-size: 11px; color: rgba(255, 255, 255, 0.45); margin-top: 3px; }
+.wx-meta {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 12px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+.wx-meta b { color: rgba(255, 255, 255, 0.92); font-weight: 500; }
+.wx-actions { display: flex; align-items: center; gap: 8px; margin-top: 18px; }
+
+/* ═══════════════════════ 模块 7：响应式（手机 / 平板 / PC） ═══════════════════════ */
+@media (max-width: 640px) {
+  .wrap   { padding: 76px 16px 32px; }
+  .footer { padding: 8px 16px 88px; }
+  .cell   { min-width: calc(64px * var(--s-hms)); padding: calc(8px * var(--s-hms)) calc(12px * var(--s-hms)); border-radius: 12px; }
+  .label  { font-size: calc(11px * var(--s-hms)); }
+  .copyright { font-size: 11px; right: 8px; bottom: 8px; padding: 5px 10px; max-width: 92vw; }
+  .topbar { top: 10px; right: 10px; gap: 6px; }
+  .settings-btn { width: 38px; height: 38px; }
+  .weather-chip { height: 38px; padding: 0 10px; font-size: 12px; }
+  .weather-chip .w-tomorrow { display: none; }   /* 窄屏只显示今天的天气 */
+  .wx-days { flex-direction: row; }
+  .wx-meta { grid-template-columns: 1fr; }
+  body.align-left .wrap  { padding-left:  18px; }
+  body.align-right .wrap { padding-right: 18px; }
+}
+
+/* 用户系统开启“减少动态效果”时关闭过渡与数字动画 */
+@media (prefers-reduced-motion: reduce) {
+  .bg-layer, .bg-video, .quote-text, .quote-from, .settings-btn, .btn, .seg span,
+  .dialog-overlay, .dialog, .settings-btn svg, .quote-btn, .quote-btn svg,
+  .weather-chip { transition: none; }
+  .num, .days-num, .quote-btn svg { animation: none; }
+}
+</style>
+</head>
+
+<body class="align-center">
+<!-- ══ 模块 7：右上角工具条 —— 今明两天天气卡片 + 设置按钮 ══ -->
+<div class="topbar">
+  <button class="weather-chip loading" id="weatherChip" type="button" title="点击查看今明两天天气详情">
+    <span class="w-icon" id="wChipIcon">⛅</span>
+    <span id="wChipText">天气加载中…</span>
+  </button>
+  <button class="settings-btn" id="settingsBtn" type="button" aria-label="打开设置" title="设置">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.12.56-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+  </button>
+</div>
+
+<!-- ══ 天气详情弹窗（点击右上角天气卡片打开） ══ -->
+<div class="dialog-overlay" id="weatherOverlay" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="weatherTitle">
+    <h2 class="dialog-title" id="weatherTitle">今明两天天气</h2>
+    <div class="wx-loc" id="wxLoc">📍 正在定位…</div>
+
+    <div class="wx-now" id="wxNow" hidden>
+      <span class="wx-now-icon" id="wxNowIcon">⛅</span>
+      <div>
+        <div class="wx-now-temp" id="wxNowTemp">--°</div>
+        <div class="wx-now-desc" id="wxNowDesc"></div>
+      </div>
+    </div>
+
+    <div class="wx-days" id="wxDays"></div>
+    <div class="wx-meta" id="wxMeta"></div>
+    <p class="field-note" id="wxNote"></p>
+
+    <div class="wx-actions">
+      <button type="button" class="btn" id="wxRelocate">重新定位</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn primary" id="wxClose">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══ 模块 8：设置弹窗（标题 / 日期 / 颜色 / 对齐） ══ -->
+<div class="dialog-overlay" id="settingsOverlay" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+    <h2 class="dialog-title" id="dialogTitle">倒计时设置</h2>
+
+    <label class="field">
+      <span class="field-label">倒计时标题</span>
+      <input id="cfgTitle" type="text" maxlength="60" placeholder="例如：距离高考还有" />
+    </label>
+
+    <div class="field">
+      <span class="field-label">目标截止日期（时间可留空，默认 00:00）</span>
+      <div class="field-row">
+        <input id="cfgDate" type="text" inputmode="numeric" maxlength="10" placeholder="2027-06-07" />
+        <input id="cfgTime" type="text" inputmode="numeric" maxlength="5" placeholder="09:00（可空）" />
+      </div>
+    </div>
+
+    <div class="field">
+      <span class="field-label">文字颜色</span>
+      <div class="field-row swatch-row">
+        <input id="cfgColorText" type="text" maxlength="7" placeholder="#ffffff" />
+        <div class="swatches" id="cfgSwatches">
+          <button type="button" class="swatch" data-color="#ffffff" style="background:#ffffff" aria-label="#ffffff"></button>
+          <button type="button" class="swatch" data-color="#b4ccfe" style="background:#b4ccfe" aria-label="#b4ccfe"></button>
+          <button type="button" class="swatch" data-color="#ffd666" style="background:#ffd666" aria-label="#ffd666"></button>
+          <button type="button" class="swatch" data-color="#ff9c9c" style="background:#ff9c9c" aria-label="#ff9c9c"></button>
+          <button type="button" class="swatch" data-color="#9be7a0" style="background:#9be7a0" aria-label="#9be7a0"></button>
+          <button type="button" class="swatch" data-color="#ffe9b8" style="background:#ffe9b8" aria-label="#ffe9b8"></button>
+          <button type="button" class="swatch" data-color="#c9b6ff" style="background:#c9b6ff" aria-label="#c9b6ff"></button>
+          <button type="button" class="swatch" data-color="#8ecaff" style="background:#8ecaff" aria-label="#8ecaff"></button>
+        </div>
+      </div>
+      <p class="field-error" id="cfgColorError" hidden>颜色格式应为 #RGB 或 #RRGGBB</p>
+    </div>
+
+    <div class="field">
+      <span class="field-label">整体对齐</span>
+      <div class="seg" role="radiogroup" aria-label="整体对齐">
+        <label><input type="radio" name="cfgAlign" id="cfgAlignLeft" value="left" /><span>左</span></label>
+        <label><input type="radio" name="cfgAlign" id="cfgAlignCenter" value="center" checked /><span>中</span></label>
+        <label><input type="radio" name="cfgAlign" id="cfgAlignRight" value="right" /><span>右</span></label>
+      </div>
+    </div>
+
+    <div class="field">
+      <span class="field-label">元素大小（50%–200%）</span>
+      <div class="scale-row">
+        <span class="scale-name">整体</span>
+        <input class="scale-range" id="sclAll" type="range" min="50" max="200" step="5" value="100" aria-label="整体缩放" />
+        <span class="scale-val" id="sclAllVal">100%</span>
+      </div>
+      <div class="scale-row">
+        <span class="scale-name">标题</span>
+        <input class="scale-range" id="sclTitle" type="range" min="50" max="200" step="5" value="100" aria-label="标题缩放" />
+        <span class="scale-val" id="sclTitleVal">100%</span>
+      </div>
+      <div class="scale-row">
+        <span class="scale-name">天数</span>
+        <input class="scale-range" id="sclDays" type="range" min="50" max="200" step="5" value="100" aria-label="天数缩放" />
+        <span class="scale-val" id="sclDaysVal">100%</span>
+      </div>
+      <div class="scale-row">
+        <span class="scale-name">时分秒</span>
+        <input class="scale-range" id="sclHms" type="range" min="50" max="200" step="5" value="100" aria-label="时分秒缩放" />
+        <span class="scale-val" id="sclHmsVal">100%</span>
+      </div>
+      <div class="scale-row">
+        <span class="scale-name">格言</span>
+        <input class="scale-range" id="sclQuote" type="range" min="50" max="200" step="5" value="100" aria-label="格言缩放" />
+        <span class="scale-val" id="sclQuoteVal">100%</span>
+      </div>
+      <p class="field-note">拖动即时预览；“整体”会与各单项相乘。点“保存”后记住，取消则还原。</p>
+    </div>
+
+    <div class="field">
+      <span class="field-label">格言自动切换</span>
+      <div class="chip-row" id="cfgQuoteInterval" role="radiogroup" aria-label="格言自动切换间隔">
+        <button type="button" class="chip" data-v="0">关闭</button>
+        <button type="button" class="chip" data-v="15">15 秒</button>
+        <button type="button" class="chip" data-v="30">30 秒</button>
+        <button type="button" class="chip" data-v="60">1 分钟</button>
+        <button type="button" class="chip" data-v="300">5 分钟</button>
+        <button type="button" class="chip" data-v="600">10 分钟</button>
+        <button type="button" class="chip" data-v="1800">30 分钟</button>
+      </div>
+      <p class="field-note">开启后到点自动换一句，手动“换一句”按钮依然可用；手动切换会重新计时。页面切到后台时暂停。</p>
+    </div>
+
+    <div class="field">
+      <span class="field-label">壁纸</span>
+      <div class="wallpaper-row">
+        <label class="btn" for="cfgWallpaper">上传图片 / 视频</label>
+        <input id="cfgWallpaper" type="file" accept="image/*,video/*" />
+        <button type="button" class="btn" id="cfgWallpaperClear">恢复必应壁纸</button>
+      </div>
+      <p class="wallpaper-status" id="wallpaperStatus">当前：必应每日壁纸</p>
+      <p class="field-note">上传后立即生效，文件仅保存在本机浏览器（IndexedDB），不会上传到服务器；未上传时使用必应每日壁纸。</p>
+    </div>
+
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="cfgReset">恢复默认</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="cfgCancel">取消</button>
+      <button type="button" class="btn primary" id="cfgSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 背景壁纸层（必应图片 / 本地上传图片）+ 视频壁纸层 + 压暗遮罩层 -->
+<div class="bg-layer" id="bgLayer" aria-hidden="true"></div>
+<video class="bg-video" id="bgVideo" muted loop playsinline preload="metadata" aria-hidden="true"></video>
+<div class="bg-overlay" aria-hidden="true"></div>
+
+<!-- ══ 模块 9：主内容（标题 + 倒计时） ══ -->
+<main class="wrap">
+  <h1 class="title" id="titleEl">距离高考还有</h1>
+
+  <section class="countdown" aria-label="倒计时">
+    <div class="days-block">
+      <span class="days-num" id="daysEl">0</span>
+      <span class="days-unit">天</span>
+    </div>
+
+    <div class="hms">
+      <div class="cell">
+        <div class="num" id="hoursEl">00</div>
+        <div class="label">小时</div>
+      </div>
+      <span class="colon">:</span>
+      <div class="cell">
+        <div class="num" id="minsEl">00</div>
+        <div class="label">分钟</div>
+      </div>
+      <span class="colon">:</span>
+      <div class="cell">
+        <div class="num" id="secsEl">00</div>
+        <div class="label">秒</div>
+      </div>
+    </div>
+  </section>
+
+  <p class="target-date" id="targetDateEl"></p>
+  <p class="past-tip" id="pastTipEl" hidden>目标日期已到 🎉</p>
+</main>
+
+<!-- ══ 模块 10：底部一言（手动切换格言） ══ -->
+<footer class="footer">
+  <div class="quote" id="quoteEl">
+    <p class="quote-text" id="quoteTextEl">生活明朗，万物可爱。</p>
+    <p class="quote-from" id="quoteFromEl"></p>
+    <button class="quote-btn" id="quoteBtn" type="button" title="换一句">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+      <span>换一句</span>
+    </button>
+  </div>
+</footer>
+
+<!-- ══ 模块 11：必应壁纸版权署名（必应壁纸时固定右下角并完整显示；自定义壁纸时隐藏） ══ -->
+<div class="copyright" id="copyrightEl">
+  <a id="copyrightLinkEl" href="https://www.bing.com" target="_blank" rel="noopener"
+     title="Bing 每日壁纸">Bing 每日壁纸</a>
+</div>
+
+<script>
+/* ════════════════════════════════════════════════════════════════════
+   模块 12：配置管理（默认值 / URL 预填 / localStorage 持久化 / 应用配置）
+   —— 主要配置方式为页面内设置弹窗；URL 参数仅作初始预填
+   ════════════════════════════════════════════════════════════════════ */
+(function () {
+  'use strict';
+
+  /* ── 运行环境探测与异常兜底 ──
+     壁纸引擎（Wallpaper Engine）等基于 CEF 无窗渲染的内嵌浏览器，对原生弹窗
+     控件（select 下拉 / date / time / color picker）和自动 focus 支持很差，
+     点击时可能直接导致渲染进程崩溃。因此这里做了三件事：
+       1) 设置面板全部改用纯 HTML 控件（选项按钮、色板按钮、普通文本框）；
+       2) 识别到内嵌环境时进入兼容模式：不自动聚焦、关闭大幅合成动画、
+          跳过定位授权弹窗、隐藏无法使用的原生文件选择；
+       3) 全局捕获异常并显示底部提示条，任何一处出错都不至于整页白屏。 */
+  var WE_COMPAT = (function () {
+    try {
+      var ua = navigator.userAgent || '';
+      return /wallpaper\s*engine/i.test(ua) ||
+             typeof window.wallpaperPropertyListener !== 'undefined';
+    } catch (e) { return false; }
+  })();
+
+  var fatalTipEl = null;
+  // 出错时在页面底部显示提示条（而不是让页面卡死/白屏）
+  function reportError(label, err) {
+    var msg = (err && (err.message || err.name)) || String(err || '未知错误');
+    try { console.error('[倒计时] ' + label + '：', err); } catch (e) {}
+    try {
+      if (!fatalTipEl) fatalTipEl = document.getElementById('fatalTip');
+      if (!fatalTipEl) return;
+      fatalTipEl.textContent = '⚠ ' + label + '：' + msg;
+      fatalTipEl.hidden = false;
+      setTimeout(function () { if (fatalTipEl) fatalTipEl.hidden = true; }, 6000);
+    } catch (e) {}
+  }
+  // 安全执行：出错只提示，不中断后续逻辑（弹窗开关等关键交互都走这里）
+  function safeCall(fn, label) {
+    try { return fn(); } catch (err) { reportError(label, err); return undefined; }
+  }
+  window.addEventListener('error', function (e) { reportError('运行错误', e.error || e.message); });
+  window.addEventListener('unhandledrejection', function (e) { reportError('异步错误', e.reason); });
+  if (WE_COMPAT) {
+    try {
+      var hc = document.documentElement.className;
+      document.documentElement.className = (hc ? hc + ' ' : '') + 'we-compat';
+    } catch (e) {}
+  }
+
+  var qs = new URLSearchParams(window.location.search);
+  var COLOR_RE = /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/;
+  var CFG_KEY = 'countdown_cfg_v1';     // 本地持久化键名
+
+  var DEFAULTS = {
+    title: '距离高考还有',
+    dateStr: '',                        // 空 = 自动使用下一个 6 月 7 日
+    color: '#ffffff',
+    align: 'center',
+    quoteInterval: 0,                   // 格言自动切换间隔（秒），0 = 关闭，仅手动
+    wallpaper: 'bing',                  // 'bing' = 必应每日壁纸；'custom' = 本地上传
+    // 元素缩放（1 = 100%）：整体 × 单项 = 最终系数
+    scales: { all: 1, title: 1, days: 1, hms: 1, quote: 1 }
+  };
+
+  /* ── 元素缩放（设置弹窗滑杆 → CSS 变量） ──
+     四个维度各自 50%–200%，最终系数 = 整体 × 单项，写入 --s-* 变量；
+     CSS 侧用 calc(clamp(...) * var(--s-*)) 缩放字号与卡片内边距。 */
+  var SCALE_MIN = 50, SCALE_MAX = 200;   // 滑杆范围（百分比）
+  var SCALE_KEYS = ['all', 'title', 'days', 'hms', 'quote'];
+  var SCALE_SUFFIX = { all: 'All', title: 'Title', days: 'Days', hms: 'Hms', quote: 'Quote' };
+  var scaleInputs = {};                  // 键 → 滑杆元素
+  var scaleLabels = {};                  // 键 → 百分比文本
+
+  function normalizeScaleValue(v) {
+    v = parseFloat(v);
+    if (!isFinite(v)) v = 1;
+    return Math.min(SCALE_MAX / 100, Math.max(SCALE_MIN / 100, v));
+  }
+  // 补全并纠正缩放配置（缺失项按 100% 处理，兼容旧配置）
+  function normalizeScales(s) {
+    var out = {};
+    for (var i = 0; i < SCALE_KEYS.length; i++) {
+      var k = SCALE_KEYS[i];
+      out[k] = normalizeScaleValue(s && s[k] != null ? s[k] : 1);
+    }
+    return out;
+  }
+  // 读取滑杆当前值
+  function readScaleInputs() {
+    var s = {};
+    for (var i = 0; i < SCALE_KEYS.length; i++) {
+      var k = SCALE_KEYS[i];
+      var input = scaleInputs[k];
+      s[k] = input ? (parseInt(input.value, 10) / 100) : 1;
+    }
+    return normalizeScales(s);
+  }
+  // 应用缩放，并同步滑杆与百分比文字
+  function applyScales(s) {
+    var n = normalizeScales(s);
+    var root = document.documentElement;
+    root.style.setProperty('--s-title', (n.all * n.title).toFixed(3));
+    root.style.setProperty('--s-days', (n.all * n.days).toFixed(3));
+    root.style.setProperty('--s-hms', (n.all * n.hms).toFixed(3));
+    root.style.setProperty('--s-quote', (n.all * n.quote).toFixed(3));
+    for (var i = 0; i < SCALE_KEYS.length; i++) {
+      var k = SCALE_KEYS[i];
+      if (scaleInputs[k]) scaleInputs[k].value = String(Math.round(n[k] * 100));
+      if (scaleLabels[k]) scaleLabels[k].textContent = Math.round(n[k] * 100) + '%';
+    }
+  }
+
+  /* ── 解析目标日期：YYYY-MM-DD（可选 HH:mm / HH:mm:ss） ── */
+  function parseTarget(str) {
+    if (!str) return null;
+    var m = str.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+    if (!m) return null;
+    var d = new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  // 默认目标：下一个高考日（6 月 7 日 00:00）
+  function defaultTarget() {
+    var now = new Date();
+    var t = new Date(now.getFullYear(), 5, 7, 0, 0, 0); // 注意：月份索引 5 = 六月
+    if (t.getTime() < now.getTime()) t = new Date(now.getFullYear() + 1, 5, 7, 0, 0, 0);
+    return t;
+  }
+
+  var target = defaultTarget();         // 当前生效的目标日期（倒计时引用）
+
+  /* ── localStorage 读写（不可用时静默降级） ── */
+  function getSavedCfg() {
+    try { return JSON.parse(localStorage.getItem(CFG_KEY) || 'null'); } catch (e) { return null; }
+  }
+  function saveCfg(cfg) {
+    try { localStorage.setItem(CFG_KEY, JSON.stringify(cfg)); } catch (e) { /* 忽略存储异常 */ }
+  }
+
+  /* ── 初始配置来源：URL 参数（显式预填）> 本地已保存设置 > 默认值 ── */
+  var hashColor = window.location.hash ? '#' + window.location.hash.slice(1) : '';
+  var saved = getSavedCfg() || {};
+  var initialCfg = {
+    title: (qs.get('title') || '').trim().slice(0, 60) || saved.title || DEFAULTS.title,
+    dateStr: (qs.get('date') || '').trim() || saved.dateStr || DEFAULTS.dateStr,
+    color: qs.get('color') || hashColor || saved.color || DEFAULTS.color,
+    align: qs.get('align') || saved.align || DEFAULTS.align,
+    // 以下两项仅由设置弹窗配置（不支持 URL 参数），沿用已保存值
+    quoteInterval: (parseInt(saved.quoteInterval, 10) > 0) ? parseInt(saved.quoteInterval, 10) : DEFAULTS.quoteInterval,
+    wallpaper: (saved.wallpaper === 'custom') ? 'custom' : DEFAULTS.wallpaper,
+    scales: normalizeScales(saved.scales)
+  };
+  if (!COLOR_RE.test(initialCfg.color || '')) initialCfg.color = DEFAULTS.color;
+  if (['left', 'center', 'right'].indexOf(initialCfg.align) === -1) initialCfg.align = DEFAULTS.align;
+
+  /* ── 页面元素引用 ── */
+  var titleEl = document.getElementById('titleEl');
+  var daysEl = document.getElementById('daysEl');
+  var hoursEl = document.getElementById('hoursEl');
+  var minsEl = document.getElementById('minsEl');
+  var secsEl = document.getElementById('secsEl');
+  var targetDateEl = document.getElementById('targetDateEl');
+  var pastTipEl = document.getElementById('pastTipEl');
+
+  function pad(n) { return n < 10 ? '0' + n : String(n); }
+
+  /* ── 把配置应用到页面（弹窗保存 / 恢复默认 / 初始加载共用） ── */
+  function applyConfig(c) {
+    var parsed = parseTarget(c.dateStr);
+    var hasTime = !!parsed && /(?:[ T]\d{1,2}:\d{2})/.test(c.dateStr);
+    target = parsed || defaultTarget();
+
+    titleEl.textContent = c.title || DEFAULTS.title;
+    document.title = titleEl.textContent + ' · 倒计时';
+    document.documentElement.style.setProperty('--c', c.color || DEFAULTS.color);
+    document.body.className = 'align-' + (c.align || DEFAULTS.align);
+
+    applyScales(c.scales);               // 元素缩放（标题 / 天数 / 时分秒 / 格言）
+
+    // 目标日期展示行（仅当带具体时间时才显示时分）
+    targetDateEl.textContent = '目标日期：' + target.getFullYear() + ' 年 ' +
+      (target.getMonth() + 1) + ' 月 ' + target.getDate() + ' 日' +
+      (hasTime ? ' ' + pad(target.getHours()) + ':' + pad(target.getMinutes()) : '');
+
+    tick();
+  }
+
+  /* ════════════════════════════════════════════════════════════════════
+     模块 13：倒计时渲染（每秒刷新一次）
+     ════════════════════════════════════════════════════════════════════ */
+  /* 数字跳动动画：仅在数值变化时重触发（移除类 → 强制回流 → 再加类） */
+  var lastVals = { d: null, h: null, m: null, s: null };
+  function bump(el, cls) {
+    el.classList.remove(cls);
+    void el.offsetWidth;                 // 强制回流，确保动画可以重播
+    el.classList.add(cls);
+  }
+  function setNum(el, key, val, cls) {
+    if (lastVals[key] === val) return;   // 数值未变则不重复触发动画
+    el.textContent = val;
+    lastVals[key] = val;
+    bump(el, cls);
+  }
+
+  function tick() {
+    var diff = target.getTime() - Date.now();
+    if (diff <= 0) {                      // 已到目标日期：数字归零并显示提示
+      setNum(daysEl, 'd', '0', 'num-pop');
+      setNum(hoursEl, 'h', '00', 'num-bump');
+      setNum(minsEl, 'm', '00', 'num-bump');
+      setNum(secsEl, 's', '00', 'num-bump');
+      pastTipEl.hidden = false;
+      return;
+    }
+    pastTipEl.hidden = true;
+    setNum(daysEl, 'd', String(Math.floor(diff / 86400000)), 'num-pop');
+    setNum(hoursEl, 'h', pad(Math.floor(diff % 86400000 / 3600000)), 'num-bump');
+    setNum(minsEl, 'm', pad(Math.floor(diff % 3600000 / 60000)), 'num-bump');
+    setNum(secsEl, 's', pad(Math.floor(diff % 60000 / 1000)), 'num-bump');
+  }
+
+  var cfg = initialCfg;                 // 当前生效配置（弹窗 openSettings/保存共用）
+  applyConfig(cfg);                     // 首屏立即渲染
+  setInterval(tick, 1000);
+
+  /* ════════════════════════════════════════════════════════════════════
+     模块 14：设置弹窗（打开 / 关闭 / 表单联动 / 保存 / 恢复默认）
+     ════════════════════════════════════════════════════════════════════ */
+  var overlay = document.getElementById('settingsOverlay');
+  var settingsBtn = document.getElementById('settingsBtn');
+  var cfgTitleInput = document.getElementById('cfgTitle');
+  var cfgDateInput = document.getElementById('cfgDate');
+  var cfgTimeInput = document.getElementById('cfgTime');
+  var cfgColorTextInput = document.getElementById('cfgColorText');
+  var cfgColorError = document.getElementById('cfgColorError');
+  var cfgSwatchWrap = document.getElementById('cfgSwatches');
+  var cfgQuoteChips = document.getElementById('cfgQuoteInterval');
+
+  // 缩放滑杆绑定：拖动即时预览（点保存才持久化，取消时还原）
+  SCALE_KEYS.forEach(function (k) {
+    var id = 'scl' + SCALE_SUFFIX[k];
+    var input = document.getElementById(id);
+    if (!input) return;
+    scaleInputs[k] = input;
+    scaleLabels[k] = document.getElementById(id + 'Val');
+    input.addEventListener('input', function () { applyScales(readScaleInputs()); });
+  });
+
+  // 高亮与当前颜色一致的色板（没有匹配就全部取消高亮）
+  function markSwatch(color) {
+    if (!cfgSwatchWrap) return;
+    var items = cfgSwatchWrap.getElementsByTagName('button');
+    var want = String(color || '').toLowerCase();
+    for (var i = 0; i < items.length; i++) {
+      var same = (items[i].getAttribute('data-color') || '').toLowerCase() === want;
+      items[i].className = same ? 'swatch active' : 'swatch';
+    }
+  }
+  // 高亮当前格言自动切换间隔
+  function markQuoteChip(sec) {
+    if (!cfgQuoteChips) return;
+    var items = cfgQuoteChips.getElementsByTagName('button');
+    for (var i = 0; i < items.length; i++) {
+      var same = String(items[i].getAttribute('data-v')) === String(sec);
+      items[i].className = same ? 'chip active' : 'chip';
+    }
+  }
+
+  // 把当前生效配置回填到表单（dateStr 拆成日期 + 时间两项）
+  function fillForm(c) {
+    cfgTitleInput.value = c.title;
+    var m = (c.dateStr || '').match(/^(\d{4}-\d{2}-\d{2})(?:[ T](\d{1,2}:\d{2}))?/);
+    cfgDateInput.value = m ? m[1] : '';
+    cfgTimeInput.value = (m && m[2]) ? m[2] : '';
+    cfgColorTextInput.value = c.color;
+    cfgColorError.hidden = true;
+    markSwatch(c.color);
+    markQuoteChip(c.quoteInterval || 0);
+    applyScales(c.scales);               // 回填并应用缩放滑杆
+    var radios = document.querySelectorAll('input[name="cfgAlign"]');
+    for (var i = 0; i < radios.length; i++) radios[i].checked = (radios[i].value === c.align);
+  }
+
+  // requestAnimationFrame 兜底：极老环境退化为定时器
+  var raf = window.requestAnimationFrame
+    ? function (f) { window.requestAnimationFrame(f); }
+    : function (f) { setTimeout(f, 16); };
+
+  // 通用弹窗开合（设置弹窗与天气详情弹窗共用；带开/关动画，关闭动画播完再隐藏）
+  function openDialog(el, focusEl) {
+    clearTimeout(el.__closeTimer);
+    el.hidden = false;
+    el.classList.remove('closing');
+    raf(function () {
+      raf(function () { el.classList.add('open'); });
+    });
+    if (focusEl) setTimeout(function () { focusEl.focus(); }, 0);
+  }
+  function closeDialog(el) {
+    if (el.hidden) return;
+    el.classList.remove('open');
+    el.classList.add('closing');
+    clearTimeout(el.__closeTimer);
+    el.__closeTimer = setTimeout(function () {
+      el.hidden = true;
+      el.classList.remove('closing');
+    }, 280);
+  }
+
+  // 打开设置：回填表单 → 播放开启动画 → 齿轮旋转
+  // 兼容模式下不自动聚焦（CEF 内嵌窗口里 focus 表单控件容易出问题）
+  var scaleSnapshot = null;              // 取消时用于还原缩放预览
+  function openSettings() {
+    safeCall(function () {
+      fillForm(cfg);
+      scaleSnapshot = normalizeScales(cfg.scales);
+      openDialog(overlay, WE_COMPAT ? null : cfgTitleInput);
+      settingsBtn.classList.add('rotated');
+    }, '打开设置');
+  }
+  // skipRevert = true 表示刚保存/重置过，不需要还原缩放预览
+  function closeSettings(skipRevert) {
+    safeCall(function () {
+      if (!skipRevert && scaleSnapshot) applyScales(scaleSnapshot);
+      scaleSnapshot = null;
+      closeDialog(overlay);
+      settingsBtn.classList.remove('rotated');
+      if (!WE_COMPAT) settingsBtn.focus();
+    }, '关闭设置');
+  }
+
+  settingsBtn.addEventListener('click', openSettings);
+  document.getElementById('cfgCancel').addEventListener('click', function () { closeSettings(); });
+
+  // 点击遮罩空白处 / 按 Esc 关闭
+  overlay.addEventListener('click', function (e) { if (e.target === overlay) closeSettings(); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !overlay.hidden) closeSettings();
+  });
+
+  // 色板按钮点击 → 写入十六进制文本框（完全不依赖原生颜色选择器）
+  if (cfgSwatchWrap) {
+    cfgSwatchWrap.addEventListener('click', function (e) {
+      var t = e && e.target;
+      if (!t || !t.getAttribute) return;
+      var c = t.getAttribute('data-color');
+      if (!c) return;
+      cfgColorTextInput.value = c;
+      cfgColorError.hidden = true;
+      markSwatch(c);
+    });
+  }
+  cfgColorTextInput.addEventListener('input', function () {
+    var v = cfgColorTextInput.value.trim();
+    if (COLOR_RE.test(v)) {
+      cfgColorError.hidden = true;
+      markSwatch(v);
+    }
+  });
+
+  // 格言间隔选项按钮（替代原生 select 下拉，避免 CEF 原生弹窗崩溃）
+  if (cfgQuoteChips) {
+    cfgQuoteChips.addEventListener('click', function (e) {
+      var t = e && e.target;
+      if (!t || !t.getAttribute) return;
+      var v = t.getAttribute('data-v');
+      if (v === null || v === undefined) return;
+      markQuoteChip(v);
+    });
+  }
+
+  // 当前选中对齐
+  function getAlignValue() {
+    var radios = document.querySelectorAll('input[name="cfgAlign"]');
+    for (var i = 0; i < radios.length; i++) if (radios[i].checked) return radios[i].value;
+    return DEFAULTS.align;
+  }
+
+  // 当前选中的格言自动切换间隔（秒，0 = 关闭）
+  function getQuoteIntervalValue() {
+    if (!cfgQuoteChips) return 0;
+    var items = cfgQuoteChips.getElementsByTagName('button');
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].className.indexOf('active') > -1) {
+        var v = parseInt(items[i].getAttribute('data-v'), 10);
+        return (isFinite(v) && v > 0) ? v : 0;
+      }
+    }
+    return 0;
+  }
+
+  // 保存：校验 → 应用（含壁纸模式与格言定时）→ 持久化 → 关闭
+  function saveSettings() {
+    var title = cfgTitleInput.value.trim().slice(0, 60) || DEFAULTS.title;
+    var date = cfgDateInput.value.trim();
+    var time = cfgTimeInput.value.trim();
+    var color = cfgColorTextInput.value.trim() || DEFAULTS.color;
+    if (!COLOR_RE.test(color)) {         // 颜色非法：提示并阻止保存
+      cfgColorError.hidden = false;
+      cfgColorTextInput.focus();
+      return;
+    }
+    var dateStr = date ? (date + (time ? ' ' + time : '')) : '';
+    if (dateStr && !parseTarget(dateStr)) dateStr = '';  // 防御：非法日期回退默认
+    cfg = {
+      title: title,
+      dateStr: dateStr,
+      color: color,
+      align: getAlignValue(),
+      quoteInterval: getQuoteIntervalValue(),
+      wallpaper: cfg.wallpaper || DEFAULTS.wallpaper,  // 壁纸由上传/恢复按钮单独控制
+      scales: readScaleInputs()                        // 元素缩放
+    };
+    saveCfg(cfg);
+    applyConfig(cfg);
+    applyQuoteInterval(cfg.quoteInterval);
+    closeSettings(true);                 // 已应用，无需还原预览
+  }
+  document.getElementById('cfgSave').addEventListener('click', function () {
+    safeCall(saveSettings, '保存设置');
+  });
+
+  // 恢复默认：重置倒计时与格言设置；壁纸保持不变（需在壁纸区单独点“恢复必应壁纸”）
+  function resetSettings() {
+    cfg = {
+      title: DEFAULTS.title,
+      dateStr: DEFAULTS.dateStr,
+      color: DEFAULTS.color,
+      align: DEFAULTS.align,
+      quoteInterval: DEFAULTS.quoteInterval,
+      wallpaper: cfg.wallpaper || DEFAULTS.wallpaper,
+      scales: normalizeScales(DEFAULTS.scales)
+    };
+    saveCfg(cfg);
+    applyConfig(cfg);
+    applyQuoteInterval(cfg.quoteInterval);
+    closeSettings(true);
+  }
+  document.getElementById('cfgReset').addEventListener('click', function () {
+    safeCall(resetSettings, '恢复默认设置');
+  });
+
+  /* ════════════════════════════════════════════════════════════════════
+     模块 15：必应每日壁纸 + 版权署名
+     · 纯静态部署时浏览器直连跨域受限，故按顺序尝试多个数据源：
+       Worker 注入数据 → 本地缓存 → bing.biturl.top（CORS 镜像）→
+       allorigins 代理 → codetabs 代理；全部失败时保留默认渐变底 +
+       通用 Bing 署名，保证右下角版权信息永远存在
+     · PC 使用 1920x1080 横版；手机（≤767px）自动替换为 1080x1920 竖版
+     ════════════════════════════════════════════════════════════════════ */
+  var bgLayer = document.getElementById('bgLayer');
+  var copyrightLinkEl = document.getElementById('copyrightLinkEl');
+  var BING_CACHE_KEY = 'countdown_bing_v1';
+  var BING_CACHE_TTL = 6 * 3600 * 1000;   // 缓存 6 小时，减少重复请求
+  var bingData = null;
+  var lastMode = null;
+
+  // 超时保护的 JSON 请求
+  function fetchJSON(url, ms) {
+    var ctl = new AbortController();
+    var timer = setTimeout(function () { ctl.abort(); }, ms || 8000);
+    return fetch(url, { cache: 'no-store', signal: ctl.signal })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .finally(function () { clearTimeout(timer); });
+  }
+
+  // 多数据源依次获取必应数据（返回 { url, copyright, copyrightLink }）
+  function fetchBingData() {
+    // 数据源 0：Cloudflare Worker 服务端注入（跳过 CORS，最优路径）
+    if (window.__BING_DATA__ && window.__BING_DATA__.url) {
+      return Promise.resolve({
+        url: window.__BING_DATA__.url,
+        copyright: window.__BING_DATA__.copyright || '',
+        copyrightLink: window.__BING_DATA__.copyrightLink || ''
+      });
+    }
+    // 数据源 1：本地缓存（6 小时内有效）
+    try {
+      var c = JSON.parse(localStorage.getItem(BING_CACHE_KEY) || 'null');
+      if (c && c.url && (Date.now() - c.ts) < BING_CACHE_TTL) return Promise.resolve(c);
+    } catch (e) { /* localStorage 不可用时忽略 */ }
+
+    var OFFICIAL = 'https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=1&mkt=zh-CN';
+    // 数据源 2：bing.biturl.top（官方接口的 CORS 镜像，速度最快）
+    return fetchJSON('https://bing.biturl.top/?resolution=1920&format=json&index=0&mkt=zh-CN')
+      .then(function (d) {
+        if (!d || !d.url) throw new Error('empty');
+        return { url: d.url, copyright: d.copyright || '', copyrightLink: d.copyright_link || '' };
+      })
+      .catch(function () {
+        // 数据源 3：allorigins 代理官方接口
+        return fetchJSON('https://api.allorigins.win/raw?url=' + encodeURIComponent(OFFICIAL))
+          .then(function (d) {
+            var img = d.images && d.images[0];
+            if (!img || !img.urlbase) throw new Error('empty');
+            return {
+              url: 'https://www.bing.com' + img.urlbase + '_1920x1080.jpg',
+              copyright: img.copyright || '',
+              copyrightLink: img.copyrightlink || ''
+            };
+          })
+          .catch(function () {
+            // 数据源 4：codetabs 代理官方接口
+            return fetchJSON('https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(OFFICIAL))
+              .then(function (d) {
+                var img = d.images && d.images[0];
+                if (!img || !img.urlbase) throw new Error('empty');
+                return {
+                  url: 'https://www.bing.com' + img.urlbase + '_1920x1080.jpg',
+                  copyright: img.copyright || '',
+                  copyrightLink: img.copyrightlink || ''
+                };
+              });
+          });
+      });
+  }
+
+  // 根据设备选择合适尺寸：手机竖版 1080x1920，其余 1920x1080
+  function isMobile() {
+    return window.matchMedia('(max-width: 767px)').matches;
+  }
+  function pickUrl(d) {
+    return isMobile()
+      ? (d.url || '').replace(/_1920x1080\.jpg$/, '_1080x1920.jpg')
+      : d.url;
+  }
+
+  // 预加载图片 → 加载完成后淡入；失败则回退原尺寸再试
+  function applyBackground(d) {
+    var url = pickUrl(d);
+    var img = new Image();
+    img.onload = function () {
+      bgLayer.style.backgroundImage = 'url("' + url + '")';
+      bgLayer.classList.add('bg-loaded');
+    };
+    img.onerror = function () {
+      if (url !== d.url) {           // 竖版失败时退回横版（cover 自动裁切）
+        var img2 = new Image();
+        img2.onload = function () {
+          bgLayer.style.backgroundImage = 'url("' + d.url + '")';
+          bgLayer.classList.add('bg-loaded');
+        };
+        img2.src = d.url;
+      }
+      // 横版也失败：保持默认渐变底即可，不阻塞页面
+    };
+    img.src = url;
+  }
+
+  // 渲染版权署名（右下角固定元素，绝不缺失）
+  function renderCopyright(d) {
+    var text = 'Bing 每日壁纸 · ' + (d.copyright || '© Microsoft Bing');
+    copyrightLinkEl.textContent = text;
+    copyrightLinkEl.title = d.copyright || 'Bing 每日壁纸';
+    copyrightLinkEl.href = d.copyrightLink || 'https://www.bing.com';
+  }
+
+  // 设备横竖切换时重选必应壁纸尺寸（自定义壁纸时无需处理）
+  window.addEventListener('resize', function () {
+    var mode = isMobile() ? 'mobile' : 'desktop';
+    if (customWallpaperActive) return;
+    if (bingData && mode !== lastMode) {
+      lastMode = mode;
+      applyBackground(bingData);
+    }
+  });
+
+  // 应用必应壁纸（已有数据则直接复用，从自定义壁纸切回时无需重新请求）
+  function loadBingWallpaper() {
+    customWallpaperActive = false;
+    copyrightEl.hidden = false;          // 必应壁纸时展示版权署名
+    if (bingData) {
+      renderCopyright(bingData);
+      applyBackground(bingData);
+      return Promise.resolve(bingData);
+    }
+    return fetchBingData()
+      .then(function (d) {
+        bingData = d;
+        lastMode = isMobile() ? 'mobile' : 'desktop';
+        renderCopyright(d);
+        applyBackground(d);
+        try {                              // 写入本地缓存（下次访问秒开）
+          localStorage.setItem(BING_CACHE_KEY, JSON.stringify({ ts: Date.now(), url: d.url, copyright: d.copyright, copyrightLink: d.copyrightLink }));
+        } catch (e) { /* 忽略存储异常 */ }
+        return d;
+      })
+      .catch(function (err) {
+        // 所有数据源均失败：保留默认渐变背景 + 通用署名，版权位依然渲染
+        console.warn('必应壁纸加载失败，使用默认背景:', err);
+        renderCopyright({ copyright: '© Microsoft Bing', copyrightLink: 'https://www.bing.com' });
+      });
+  }
+
+  /* ════════════════════════════════════════════════════════════════════
+     模块 16：底部一言（手动切换格言）
+     · 首屏自动拉取一句；其后完全由底部“换一句”按钮手动切换（无自动刷新）
+     · 请求期间按钮进入加载态并禁用；期间再点击会排队，完成后自动继续，
+       不会把用户的点击丢掉
+     · 防重复：请求附带时间戳参数以避开 CDN 短时缓存；若返回的句子与当前
+       展示（或最近展示过）的句子相同，则自动重取（最多 3 次），
+       确保快速连点时也不会出现同一句
+     ════════════════════════════════════════════════════════════════════ */
+  var quoteEl = document.getElementById('quoteEl');
+  var quoteTextEl = document.getElementById('quoteTextEl');
+  var quoteFromEl = document.getElementById('quoteFromEl');
+  var quoteBtn = document.getElementById('quoteBtn');
+
+  var QUOTE_URL = 'https://v1.hitokoto.cn/?c=h&c=d&c=i&c=c&encode=json&charset=utf-8';
+  var QUOTE_MAX_RETRY = 3;               // 与当前/最近句子重复时的最大重试次数
+  var QUOTE_RETRY_DELAY = 140;           // 重试间隔（毫秒），错开缓存时间窗
+  var QUOTE_HISTORY = 5;                 // 记住最近 5 句，避免短期内重复出现
+
+  var quoteLoading = false;              // 请求进行中标记
+  var pendingClick = false;              // 请求中的连点排队标记
+  var showTimer = null;
+  var currentText = quoteTextEl.textContent;  // 当前展示的文案
+  var recentTexts = [];                  // 最近展示过的文案
+
+  // 命中当前句子或最近句子即视为重复
+  function isDuplicateQuote(text) {
+    if (text === currentText) return true;
+    return recentTexts.indexOf(text) > -1;
+  }
+
+  // 展示一句话：先淡出 → 换文案 → 恢复
+  function showQuote(text, from) {
+    quoteEl.classList.add('fade-out');
+    clearTimeout(showTimer);
+    showTimer = setTimeout(function () {
+      quoteTextEl.textContent = text;
+      quoteFromEl.textContent = from || '';
+      currentText = text;
+      recentTexts.push(text);
+      if (recentTexts.length > QUOTE_HISTORY) recentTexts.shift();
+      quoteEl.classList.remove('fade-out');
+      showTimer = null;
+    }, 300);
+  }
+
+  // 拉取一句格言（attempt：当前已重试次数）
+  function fetchQuote(attempt) {
+    // 附加时间戳参数：避免同一 URL 在短时间内被缓存而返回相同结果
+    var url = QUOTE_URL + '&_t=' + Date.now() + '_' + attempt;
+    return fetch(url, { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d || !d.hitokoto) throw new Error('empty quote');
+        if (isDuplicateQuote(d.hitokoto)) {
+          if (attempt < QUOTE_MAX_RETRY) {
+            // 与当前/最近句子重复 → 稍作等待后重取，避免用户看到同一句
+            return new Promise(function (resolve, reject) {
+              setTimeout(function () {
+                fetchQuote(attempt + 1).then(resolve, reject);
+              }, QUOTE_RETRY_DELAY);
+            });
+          }
+          return;                        // 重试用尽仍重复：保持当前句子不变，不显示重复内容
+        }
+        var from = [d.from ? '《' + d.from + '》' : '', d.from_who ? '—— ' + d.from_who : '']
+          .filter(Boolean).join(' ');
+        showQuote(d.hitokoto, from);
+      });
+  }
+
+  // 拉取入口：首屏与手动切换共用
+  function loadQuote() {
+    if (quoteLoading) { pendingClick = true; return; }   // 连点排队，不丢弃点击
+    quoteLoading = true;
+    pendingClick = false;
+    quoteBtn.disabled = true;
+    quoteBtn.classList.add('loading');
+    fetchQuote(0)
+      .catch(function () { /* 静默失败，可再次点击 */ })
+      .finally(function () {
+        quoteLoading = false;
+        quoteBtn.disabled = false;
+        quoteBtn.classList.remove('loading');
+        if (pendingClick) loadQuote();   // 处理排队中的点击
+      });
+  }
+
+  /* ── 格言自动切换定时器（设置弹窗可配置间隔，0 = 关闭） ── */
+  var autoQuoteTimer = null;
+  var quoteInterval = 0;                 // 当前生效间隔（秒）
+
+  // 排定下一次自动切换；手动切换、改设置、页面回到前台都会重新计时
+  function scheduleQuoteAuto() {
+    clearTimeout(autoQuoteTimer);
+    autoQuoteTimer = null;
+    if (!quoteInterval || document.hidden) return;    // 关闭状态或页面在后台时不排定
+    autoQuoteTimer = setTimeout(function () {
+      loadQuote();                       // 复用同一入口：同样带去重与加载态
+      scheduleQuoteAuto();               // 继续排下一轮
+    }, quoteInterval * 1000);
+  }
+
+  // 应用自动切换间隔（首屏初始化与设置弹窗保存时调用）
+  function applyQuoteInterval(sec) {
+    var v = parseInt(sec, 10);
+    quoteInterval = (isFinite(v) && v > 0) ? v : 0;
+    scheduleQuoteAuto();
+  }
+
+  // 手动“换一句”依旧可用，并重新计时（避免刚手动换完立刻又被自动换掉）
+  quoteBtn.addEventListener('click', function () {
+    loadQuote();
+    scheduleQuoteAuto();
+  });
+
+  // 切到后台暂停自动切换，回到前台重新计时
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      clearTimeout(autoQuoteTimer);
+      autoQuoteTimer = null;
+    } else {
+      scheduleQuoteAuto();
+    }
+  });
+
+  loadQuote();                                     // 首屏先加载一句
+
+  /* ════════════════════════════════════════════════════════════════════
+     模块 17：自定义壁纸（本地上传图片 / 视频）
+     · 文件存放在浏览器 IndexedDB（不会上传服务器），刷新后依然保留
+     · 图片 → 背景层；视频 → <video> 层（静音循环自动播放，铺满裁切）
+     · 使用自定义壁纸时隐藏必应版权署名（展示的不是必应图片）
+     · 未上传或点“恢复必应壁纸” → 回落到必应每日壁纸
+     ════════════════════════════════════════════════════════════════════ */
+  var bgVideo = document.getElementById('bgVideo');
+  var copyrightEl = document.getElementById('copyrightEl');
+  var wallpaperStatusEl = document.getElementById('wallpaperStatus');
+  var wallpaperInput = document.getElementById('cfgWallpaper');
+
+  // 兼容模式：CEF 无窗渲染里无法弹出系统文件对话框，隐藏上传入口（仍可用默认/必应壁纸）
+  if (WE_COMPAT) {
+    safeCall(function () {
+      var uploadLabel = document.querySelector('label[for="cfgWallpaper"]');
+      if (uploadLabel) uploadLabel.style.display = 'none';
+      if (wallpaperInput) wallpaperInput.style.display = 'none';
+    }, '隐藏上传入口');
+  }
+
+  var MEDIA_DB = 'countdown_media';
+  var MEDIA_STORE = 'wallpaper';
+  var mediaUrl = null;                   // 当前自定义壁纸的 objectURL
+  var customWallpaperActive = false;     // 当前是否正在使用自定义壁纸
+
+  /* ── 极简 IndexedDB 封装（Promise 化；不可用时静默降级为必应壁纸） ── */
+  function mediaOpen() {
+    return new Promise(function (resolve, reject) {
+      if (!window.indexedDB) return reject(new Error('浏览器不支持 IndexedDB'));
+      var req = window.indexedDB.open(MEDIA_DB, 1);
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (db.objectStoreNames && !db.objectStoreNames.contains(MEDIA_STORE)) db.createObjectStore(MEDIA_STORE);
+      };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error || new Error('打开数据库失败')); };
+    });
+  }
+  function mediaTx(mode, fn) {
+    return mediaOpen().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(MEDIA_STORE, mode);
+        var store = tx.objectStore(MEDIA_STORE);
+        var out;
+        var req = fn(store);
+        if (req) req.onsuccess = function () { out = req.result; };
+        tx.oncomplete = function () { db.close(); resolve(out); };
+        tx.onerror = function () { db.close(); reject(tx.error || new Error('读写失败')); };
+        tx.onabort = function () { db.close(); reject(tx.error || new Error('事务中断')); };
+      });
+    });
+  }
+  function mediaLoad() {
+    return mediaTx('readonly', function (s) { return s.get('current'); })
+      .catch(function () { return null; });          // 任何异常都降级为“没有自定义壁纸”
+  }
+  function mediaSave(rec) { return mediaTx('readwrite', function (s) { return s.put(rec, 'current'); }); }
+  function mediaClear() { return mediaTx('readwrite', function (s) { return s.delete('current'); }); }
+
+  function setWallpaperStatus(text) {
+    if (wallpaperStatusEl) wallpaperStatusEl.textContent = '当前：' + text;
+  }
+
+  function releaseMediaUrl() {
+    if (mediaUrl) {
+      try { if (window.URL && window.URL.revokeObjectURL) window.URL.revokeObjectURL(mediaUrl); } catch (e) {}
+      mediaUrl = null;
+    }
+  }
+
+  /* ── 背景视频播放（针对壁纸引擎 / CEF 无窗渲染做兼容） ──
+     内嵌 CEF 环境的常见问题：自动播放被策略拦截、不支持 H.264、4K 高帧率解码失败。
+     处理方式：
+       1) 支持候选源列表（如 1080p.mp4 → webm → 原始 4K），逐个尝试；
+       2) 显式设置 muted / playsInline / loop 等属性（只写 HTML 属性不够）；
+       3) play() 被拒绝时定时重试，直到真正开始播放；
+       4) 4 秒看门狗：迟迟不进入播放状态就换下一个候选源；
+       5) 全部失败时先显示静态封面图，没有封面再回退必应壁纸。 */
+  var videoWatchdog = null;      // 播放看门狗（超时换源）
+  var videoRetryTimer = null;    // 自动播放重试定时器
+  var videoSources = [];         // 当前候选源列表
+  var videoIndex = 0;            // 正在尝试的源下标
+  var videoPoster = '';          // 静态封面（可空）
+  var videoOnFail = null;        // 全部失败后的回调
+
+  // 停止并清理视频层
+  function stopBackgroundVideo() {
+    clearTimeout(videoWatchdog);
+    clearTimeout(videoRetryTimer);
+    videoWatchdog = null;
+    videoRetryTimer = null;
+    videoSources = [];
+    videoIndex = 0;
+    videoPoster = '';
+    videoOnFail = null;
+    bgVideo.onerror = null;
+    bgVideo.onplaying = null;
+    try {
+      bgVideo.pause();
+      bgVideo.removeAttribute('src');
+      bgVideo.classList.remove('bg-loaded');
+    } catch (e) {}
+  }
+
+  // 尝试播放当前源（被自动播放策略拒绝时不断重试）
+  function tryPlayVideo() {
+    if (!bgVideo.src) return;
+    var p = null;
+    try { p = bgVideo.play(); } catch (e) { p = null; }
+    if (p && p.catch) {
+      p.catch(function () {
+        clearTimeout(videoRetryTimer);
+        videoRetryTimer = setTimeout(tryPlayVideo, 1200);
+      });
+    }
+  }
+
+  // 开始尝试当前候选源
+  function startVideoSource() {
+    if (videoIndex >= videoSources.length) { fallbackToPosterOrBing(); return; }
+    var src = videoSources[videoIndex];
+    bgVideo.onerror = function () {          // 该源无法解码 / 文件缺失 → 换下一个
+      videoIndex += 1;
+      startVideoSource();
+    };
+    bgVideo.onplaying = function () {        // 真正开始播放：清掉看门狗
+      clearTimeout(videoWatchdog);
+      clearTimeout(videoRetryTimer);
+      bgVideo.classList.add('bg-loaded');
+    };
+    try {
+      bgVideo.src = src;
+    } catch (e) {                     // 赋值失败（极少见）→ 换下一个源
+      videoIndex += 1;
+      startVideoSource();
+      return;
+    }
+    try { if (bgVideo.load) bgVideo.load(); } catch (e) { /* load() 不可用时忽略 */ }
+    tryPlayVideo();
+    // 看门狗：4 秒内仍未进入播放状态，认为该源不可用，换下一个
+    clearTimeout(videoWatchdog);
+    videoWatchdog = setTimeout(function () {
+      if (bgVideo.paused || bgVideo.readyState < 2) {
+        videoIndex += 1;
+        startVideoSource();
+      }
+    }, 4000);
+  }
+
+  // 全部候选失败：优先显示静态封面，其次执行回调（回退必应壁纸）
+  function fallbackToPosterOrBing() {
+    clearTimeout(videoWatchdog);
+    clearTimeout(videoRetryTimer);
+    try {
+      bgVideo.pause();
+      bgVideo.removeAttribute('src');
+      bgVideo.classList.remove('bg-loaded');
+    } catch (e) {}
+    if (videoPoster) {
+      bgLayer.style.backgroundImage = 'url("' + videoPoster + '")';
+      bgLayer.classList.add('bg-loaded');
+      setWallpaperStatus('视频无法播放，已显示静态封面');
+      return;
+    }
+    if (videoOnFail) videoOnFail();
+  }
+
+  // 播放背景视频：sources = 候选源数组；poster = 静态封面（可空）；onFail = 全部失败回调
+  function playBackgroundVideo(sources, poster, onFail) {
+    customWallpaperActive = true;
+    copyrightEl.hidden = true;               // 视频不是必应图片
+    bgLayer.style.backgroundImage = '';
+    bgLayer.classList.remove('bg-loaded');
+    videoSources = (sources || []).filter(Boolean);
+    videoIndex = 0;
+    videoPoster = poster || '';
+    videoOnFail = onFail || null;
+    // 显式设置播放属性（部分内嵌浏览器不认只有 HTML 属性）
+    bgVideo.muted = true;
+    bgVideo.defaultMuted = true;
+    bgVideo.volume = 0;
+    bgVideo.loop = true;
+    bgVideo.playsInline = true;
+    bgVideo.preload = 'auto';
+    try {
+      bgVideo.setAttribute('muted', '');
+      bgVideo.setAttribute('playsinline', '');
+      bgVideo.setAttribute('webkit-playsinline', '');
+      bgVideo.setAttribute('loop', '');
+    } catch (e) {}
+    if (videoPoster) {                       // 先铺封面，避免黑屏等待
+      bgLayer.style.backgroundImage = 'url("' + videoPoster + '")';
+      bgLayer.classList.add('bg-loaded');
+    }
+    bgVideo.classList.add('bg-loaded');
+    startVideoSource();
+  }
+
+  // 应用自定义壁纸（图片或视频）
+  function applyCustomWallpaper(rec) {
+    customWallpaperActive = true;
+    releaseMediaUrl();
+    mediaUrl = window.URL.createObjectURL(rec.blob);
+    copyrightEl.hidden = true;                  // 非必应图片，隐藏必应署名
+    if (rec.type === 'video') {
+      // 上传的视频只有单个源；失败时回退必应壁纸，并记住这个选择避免每次加载重试
+      playBackgroundVideo([mediaUrl], '', function () {
+        bgLayer.style.backgroundImage = '';
+        bgLayer.classList.remove('bg-loaded');
+        cfg.wallpaper = 'bing';
+        safeCall(function () { saveCfg(cfg); }, '记录壁纸回退');
+        applyBingWallpaper();
+      });
+    } else {
+      stopBackgroundVideo();
+      bgLayer.style.backgroundImage = 'url("' + mediaUrl + '")';
+      bgLayer.classList.add('bg-loaded');
+    }
+    setWallpaperStatus('本地上传' + (rec.type === 'video' ? '视频' : '图片') + '：' + (rec.name || '未命名'));
+  }
+
+  // 回落到必应壁纸
+  function applyBingWallpaper() {
+    customWallpaperActive = false;
+    releaseMediaUrl();
+    stopBackgroundVideo();
+    setWallpaperStatus('必应每日壁纸');
+    return loadBingWallpaper();
+  }
+
+  // 统一入口：按配置模式应用壁纸（'bing' / 'custom'）
+  function applyWallpaper(mode) {
+    if (mode !== 'custom') return applyBingWallpaper();
+    return mediaLoad().then(function (rec) {
+      if (rec && rec.blob) { applyCustomWallpaper(rec); return rec; }
+      // 配置为自定义但本地找不到文件：回退必应壁纸
+      setWallpaperStatus('未找到本地上传的壁纸，已回退必应每日壁纸');
+      cfg.wallpaper = 'bing';
+      return loadBingWallpaper();
+    });
+  }
+
+  // 选中文件后立即保存并生效（无需再点“保存”）
+  wallpaperInput.addEventListener('change', function () {
+    var file = wallpaperInput.files && wallpaperInput.files[0];
+    if (!file) return;
+    var isVideo = /^video\//.test(file.type || '');
+    var isImage = /^image\//.test(file.type || '');
+    if (!isVideo && !isImage) {
+      setWallpaperStatus('不支持的文件类型，请选择图片或视频');
+      wallpaperInput.value = '';
+      return;
+    }
+    setWallpaperStatus('正在保存并应用…');
+    var rec = { type: isVideo ? 'video' : 'image', name: file.name || '', size: file.size || 0, blob: file };
+    mediaSave(rec)
+      .then(function () {
+        cfg.wallpaper = 'custom';
+        saveCfg(cfg);
+        applyCustomWallpaper(rec);
+        wallpaperInput.value = '';
+      })
+      .catch(function (err) {
+        setWallpaperStatus('保存失败（可能文件过大或浏览器存储受限）：' + ((err && err.message) || '未知错误'));
+        wallpaperInput.value = '';
+      });
+  });
+
+  // 恢复必应壁纸（同时删除本地保存的文件）
+  document.getElementById('cfgWallpaperClear').addEventListener('click', function () {
+    cfg.wallpaper = 'bing';
+    saveCfg(cfg);
+    mediaClear().catch(function () {}).then(function () {
+      applyBingWallpaper();
+    });
+  });
+
+  /* ════════════════════════════════════════════════════════════════════
+     模块 18：今明两天天气（自动定位 + Open-Meteo 免费接口，无需 Key）
+     · 定位：浏览器 geolocation → BigDataCloud 逆地理编码（判断是否中国大陆）
+     · 定位失败 / 被拒绝 / 在中国大陆之外 / 浏览器不支持 → 默认「广西桂林 · 灵川」
+     · 天气：Open-Meteo（支持 CORS），取今明两天 + 当前实况，缓存 30 分钟
+     · 右上角卡片显示今明温度，点击打开详情弹窗，可手动“重新定位”
+     ════════════════════════════════════════════════════════════════════ */
+  var DEFAULT_LOC = { name: '广西桂林 · 灵川', latitude: 25.397, longitude: 110.318 };
+  var WX_CACHE_KEY = 'countdown_weather_v1';
+  var WX_LOC_KEY = 'countdown_weather_loc_v1';
+  var WX_TTL = 30 * 60 * 1000;           // 天气数据缓存 30 分钟
+  var WX_LOC_TTL = 12 * 3600 * 1000;     // 定位结果缓存 12 小时
+  var MAINLAND_TZ = ['Asia/Shanghai', 'Asia/Urumqi'];
+
+  var weatherChip = document.getElementById('weatherChip');
+  var wChipIcon = document.getElementById('wChipIcon');
+  var wChipText = document.getElementById('wChipText');
+  var weatherOverlay = document.getElementById('weatherOverlay');
+  var wxLocEl = document.getElementById('wxLoc');
+  var wxNowEl = document.getElementById('wxNow');
+  var wxNowIconEl = document.getElementById('wxNowIcon');
+  var wxNowTempEl = document.getElementById('wxNowTemp');
+  var wxNowDescEl = document.getElementById('wxNowDesc');
+  var wxDaysEl = document.getElementById('wxDays');
+  var wxMetaEl = document.getElementById('wxMeta');
+  var wxNoteEl = document.getElementById('wxNote');
+  var wxRelocateBtn = document.getElementById('wxRelocate');
+  var currentWx = null;                  // 最近一次成功获取的 { loc, data }
+
+  // WMO 天气代码 → [中文描述, 图标]
+  var WMO = {
+    0: ['晴', '☀️'], 1: ['晴间多云', '🌤️'], 2: ['多云', '⛅'], 3: ['阴', '☁️'],
+    45: ['有雾', '🌫️'], 48: ['冻雾', '🌫️'],
+    51: ['小毛毛雨', '🌦️'], 53: ['毛毛雨', '🌦️'], 55: ['大毛毛雨', '🌦️'],
+    56: ['冻毛毛雨', '🌧️'], 57: ['强冻毛毛雨', '🌧️'],
+    61: ['小雨', '🌧️'], 63: ['中雨', '🌧️'], 65: ['大雨', '🌧️'],
+    66: ['冻雨', '🌧️'], 67: ['强冻雨', '🌧️'],
+    71: ['小雪', '🌨️'], 73: ['中雪', '🌨️'], 75: ['大雪', '🌨️'], 77: ['雪粒', '🌨️'],
+    80: ['阵雨', '🌦️'], 81: ['中阵雨', '🌦️'], 82: ['强阵雨', '⛈️'],
+    85: ['阵雪', '🌨️'], 86: ['强阵雪', '🌨️'],
+    95: ['雷阵雨', '⛈️'], 96: ['雷阵雨伴冰雹', '⛈️'], 99: ['强雷阵雨伴冰雹', '⛈️']
+  };
+  function wmoInfo(code) { return WMO[code] || ['未知天气', '🌡️']; }
+
+  function readCachedLoc() {
+    try {
+      var c = JSON.parse(localStorage.getItem(WX_LOC_KEY) || 'null');
+      if (c && c.latitude != null && c.ts && (Date.now() - c.ts) < WX_LOC_TTL) return c;
+    } catch (e) {}
+    return null;
+  }
+  function writeCachedLoc(loc) {
+    try { localStorage.setItem(WX_LOC_KEY, JSON.stringify(loc)); } catch (e) {}
+  }
+  function defaultLoc(reason) {
+    // 默认地区不写入缓存：下次访问仍会重新尝试定位
+    return { name: DEFAULT_LOC.name, latitude: DEFAULT_LOC.latitude, longitude: DEFAULT_LOC.longitude,
+             source: 'default', reason: reason || '' };
+  }
+
+  // 逆地理编码：拿到地名并判断国家（用于“中国大陆之外”的回退判断）
+  function reverseGeocode(lat, lon) {
+    return fetchJSON('https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=' + lat +
+                     '&longitude=' + lon + '&localityLanguage=zh', 8000)
+      .then(function (d) {
+        if (!d) return null;
+        var parts = [];
+        [d.principalSubdivision, d.city, d.locality].forEach(function (v) {
+          if (v && parts.indexOf(v) === -1) parts.push(v);
+        });
+        return { countryCode: d.countryCode || '', name: parts.join(' · ') || '当前位置' };
+      });
+  }
+
+  // 解析定位：缓存 → 浏览器定位 → 逆地理 → 失败/境外则默认地区
+  function resolveLocation(force) {
+    if (!force) {
+      var cached = readCachedLoc();
+      if (cached) return Promise.resolve(cached);
+    }
+    return new Promise(function (resolve) {
+      if (WE_COMPAT) {
+        // 壁纸引擎等内嵌环境无法弹出定位授权框，直接使用默认地区，避免卡在“正在定位”
+        return resolve(defaultLoc('内嵌壁纸环境不弹定位授权'));
+      }
+      if (!navigator.geolocation || !navigator.geolocation.getCurrentPosition) {
+        return resolve(defaultLoc('当前浏览器不支持定位'));
+      }
+      navigator.geolocation.getCurrentPosition(function (pos) {
+        var lat = pos.coords.latitude, lon = pos.coords.longitude;
+        reverseGeocode(lat, lon).then(function (info) {
+          if (info && info.countryCode && info.countryCode !== 'CN') {
+            return resolve(defaultLoc('定位在中国大陆之外'));   // 境外 → 默认地区
+          }
+          var loc = { name: (info && info.name) || '当前位置', latitude: lat, longitude: lon,
+                      source: 'geo', ts: Date.now() };
+          writeCachedLoc(loc);
+          resolve(loc);
+        }).catch(function () {
+          // 逆地理失败：先用坐标取天气，再用返回时区兜底判断是否在中国大陆
+          var loc = { name: '当前位置', latitude: lat, longitude: lon,
+                      source: 'geo-unverified', ts: Date.now() };
+          writeCachedLoc(loc);
+          resolve(loc);
+        });
+      }, function () {
+        resolve(defaultLoc('定位失败或未授权'));
+      }, { timeout: 8000, maximumAge: 10 * 60 * 1000, enableHighAccuracy: false });
+    });
+  }
+
+  // 取今明两天 + 当前实况
+  function fetchWeather(loc) {
+    var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + loc.latitude +
+      '&longitude=' + loc.longitude +
+      '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max,sunrise,sunset' +
+      '&current=temperature_2m,weather_code,relative_humidity_2m,apparent_temperature,wind_speed_10m' +
+      '&timezone=auto&forecast_days=2';
+    return fetchJSON(url, 9000);
+  }
+
+  function hhmm(iso) { return iso ? String(iso).slice(11, 16) : '--:--'; }
+  function md(iso) {                                   // 2026-10-11 → 10/11
+    if (!iso) return '';
+    var p = String(iso).split('-');
+    return p.length === 3 ? (parseInt(p[1], 10) + '/' + parseInt(p[2], 10)) : '';
+  }
+  function r1(v) { return (v == null || isNaN(v)) ? '--' : String(Math.round(v)); }
+
+  // 右上角卡片：今 / 明 最高最低温
+  function renderChip(data) {
+    var d = (data && data.daily) || {};
+    var codes = d.weather_code || [], tmax = d.temperature_2m_max || [], tmin = d.temperature_2m_min || [];
+    if (!codes.length) return;
+    wChipIcon.textContent = wmoInfo(codes[0])[1];
+    var html = '<span class="w-num">今 ' + r1(tmax[0]) + '°/' + r1(tmin[0]) + '°</span>';
+    if (codes.length > 1) {
+      html += '<span class="w-tomorrow"><span class="w-dim"> · </span>' +
+              '<span class="w-num">明 ' + r1(tmax[1]) + '°/' + r1(tmin[1]) + '°</span></span>';
+    }
+    wChipText.innerHTML = html;       // 仅拼接自有文案与取整后的数字，无外部字符串
+  }
+
+  // 详情弹窗内容
+  function renderWeatherDialog(loc, data) {
+    var d = (data && data.daily) || {}, cur = (data && data.current) || {};
+    wxLocEl.textContent = '📍 ' + (loc.name || '未知位置') + (loc.source === 'default' ? '（默认地区）' : '');
+
+    if (cur.temperature_2m != null) {
+      var ci = wmoInfo(cur.weather_code);
+      wxNowEl.hidden = false;
+      wxNowIconEl.textContent = ci[1];
+      wxNowTempEl.textContent = r1(cur.temperature_2m) + '°';
+      wxNowDescEl.textContent = ci[0] +
+        (cur.apparent_temperature != null ? ' · 体感 ' + r1(cur.apparent_temperature) + '°' : '') +
+        (cur.relative_humidity_2m != null ? ' · 湿度 ' + r1(cur.relative_humidity_2m) + '%' : '') +
+        (cur.wind_speed_10m != null ? ' · 风速 ' + r1(cur.wind_speed_10m) + ' km/h' : '');
+    } else {
+      wxNowEl.hidden = true;
+    }
+
+    var time = d.time || [], codes = d.weather_code || [], tmax = d.temperature_2m_max || [];
+    var tmin = d.temperature_2m_min || [], pop = d.precipitation_probability_max || [], wind = d.wind_speed_10m_max || [];
+    var names = ['今天', '明天'], html = '';
+    for (var i = 0; i < 2 && i < time.length; i++) {
+      var info = wmoInfo(codes[i]);
+      html += '<div class="wx-day">' +
+        '<div class="wx-day-name">' + names[i] + ' ' + md(time[i]) + '</div>' +
+        '<div class="wx-day-icon">' + info[1] + '</div>' +
+        '<div class="wx-day-desc">' + info[0] + '</div>' +
+        '<div class="wx-day-temp">' + r1(tmax[i]) + '° / ' + r1(tmin[i]) + '°</div>' +
+        '<div class="wx-day-sub">降水 ' + r1(pop[i]) + '% · 风 ' + r1(wind[i]) + ' km/h</div>' +
+        '</div>';
+    }
+    wxDaysEl.innerHTML = html;
+
+    var sunrise = d.sunrise || [], sunset = d.sunset || [];
+    wxMetaEl.innerHTML =
+      '<div>今天日出 <b>' + hhmm(sunrise[0]) + '</b></div>' +
+      '<div>今天日落 <b>' + hhmm(sunset[0]) + '</b></div>' +
+      '<div>明天日出 <b>' + hhmm(sunrise[1]) + '</b></div>' +
+      '<div>明天日落 <b>' + hhmm(sunset[1]) + '</b></div>';
+
+    var note = '';
+    if (loc.source === 'default') {
+      note = '未使用您的定位' + (loc.reason ? '（' + loc.reason + '）' : '') +
+             '，已默认使用：' + DEFAULT_LOC.name + '。可点击“重新定位”重试。';
+    } else if (loc.source === 'geo-unverified') {
+      note = '已按定位坐标获取天气，但未能解析出具体地名。';
+    }
+    wxNoteEl.textContent = note;
+  }
+
+  function readWxCache() {
+    try {
+      var c = JSON.parse(localStorage.getItem(WX_CACHE_KEY) || 'null');
+      if (c && c.ts && c.data && (Date.now() - c.ts) < WX_TTL) return c;
+    } catch (e) {}
+    return null;
+  }
+  function writeWxCache(loc, data) {
+    try { localStorage.setItem(WX_CACHE_KEY, JSON.stringify({ ts: Date.now(), loc: loc, data: data })); } catch (e) {}
+  }
+
+  // 加载天气：定位 → 取数 → 渲染（force = true 时忽略缓存并强制重新定位）
+  function loadWeather(force) {
+    weatherChip.classList.add('loading');
+    wChipText.textContent = '天气加载中…';
+    return resolveLocation(force)
+      .then(function (loc) {
+        return fetchWeather(loc).then(function (data) {
+          // 逆地理失败时的兜底：时区不在中国大陆范围内则改用默认地区
+          if (loc.source === 'geo-unverified' && data && data.timezone && MAINLAND_TZ.indexOf(data.timezone) === -1) {
+            var def = defaultLoc('定位在中国大陆之外');
+            return fetchWeather(def).then(function (d2) { return { loc: def, data: d2 }; });
+          }
+          return { loc: loc, data: data };
+        });
+      })
+      .then(function (res) {
+        currentWx = res;
+        renderChip(res.data);
+        renderWeatherDialog(res.loc, res.data);
+        writeWxCache(res.loc, res.data);
+        weatherChip.classList.remove('loading');
+      })
+      .catch(function (err) {
+        console.warn('天气加载失败:', err);
+        weatherChip.classList.remove('loading');
+        wChipText.textContent = '天气获取失败';
+        wxLocEl.textContent = '📍 定位：' + DEFAULT_LOC.name;
+        wxNoteEl.textContent = '天气数据获取失败，请检查网络后点击“重新定位”重试。';
+      });
+  }
+
+  // 首屏：优先用缓存渲染，避免重复请求
+  function initWeather() {
+    var c = readWxCache();
+    if (c) {
+      currentWx = { loc: c.loc, data: c.data };
+      renderChip(c.data);
+      renderWeatherDialog(c.loc, c.data);
+      return;
+    }
+    loadWeather(false);
+  }
+
+  // 点击天气卡片 → 打开详情（尚无数据时补拉一次）
+  weatherChip.addEventListener('click', function () {
+    openDialog(weatherOverlay, null);
+    if (!currentWx) loadWeather(false);
+  });
+  document.getElementById('wxClose').addEventListener('click', function () { closeDialog(weatherOverlay); });
+  weatherOverlay.addEventListener('click', function (e) { if (e.target === weatherOverlay) closeDialog(weatherOverlay); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !weatherOverlay.hidden) closeDialog(weatherOverlay);
+  });
+  // 重新定位：清掉定位缓存并强制重新获取
+  wxRelocateBtn.addEventListener('click', function () {
+    try { localStorage.removeItem(WX_LOC_KEY); } catch (e) {}
+    currentWx = null;
+    loadWeather(true);
+  });
+
+  /* ════════════════════════════════════════════════════════════════════
+     模块 19：统一初始化（壁纸 / 格言自动切换 / 天气）
+     ════════════════════════════════════════════════════════════════════ */
+  applyWallpaper(cfg.wallpaper || DEFAULTS.wallpaper);
+  applyQuoteInterval(cfg.quoteInterval || 0);
+  initWeather();
+})();
+</script>
+
+<!-- 运行出错提示条：在壁纸引擎等内嵌浏览器里用提示代替整页白屏 -->
+<div class="fatal-tip" id="fatalTip" hidden></div>
+</body>
+</html>
