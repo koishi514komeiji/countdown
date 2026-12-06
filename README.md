@@ -1,4 +1,3 @@
-[Uploading README.md…]()
 # 倒计时 · Countdown
 
 A single-file, dependency-free static countdown page — one HTML file, no build step, no framework, no bundler. Drop it anywhere and open it.
